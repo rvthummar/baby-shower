@@ -384,8 +384,7 @@ function shareMessage() {
     s[1] + "\n" +
     s[2] + ": " + shareUrl();
 }
-// ===== WhatsApp card: render HTML card files via html2canvas (no stored base64) =====
-// html2canvas loaded lazily only when share is tapped
+// ===== WhatsApp card: fetch card HTML, render via blob URL + html2canvas =====
 let _h2cLoaded = false;
 function loadHtml2Canvas() {
   return new Promise((res, rej) => {
@@ -403,46 +402,65 @@ async function renderCardToBlob() {
     ? 'Krishna Baby Shower - Guj.html'
     : 'Krishna Baby Shower - Eng.html';
 
-  // Load card into hidden iframe
-  return new Promise(async (resolve, reject) => {
+  // 1. Fetch the card HTML as text
+  const resp = await fetch(cardFile);
+  const html = await resp.text();
+
+  // 2. Create a blob URL â€” same origin, no cross-origin block
+  const blob = new Blob([html], { type: 'text/html' });
+  const blobUrl = URL.createObjectURL(blob);
+
+  return new Promise((resolve, reject) => {
     const iframe = document.createElement('iframe');
-    iframe.style.cssText = 'position:fixed;left:-9999px;top:0;width:720px;height:960px;visibility:hidden;';
+    iframe.style.cssText = 'position:fixed;left:-9999px;top:0;width:760px;height:1013px;border:0;visibility:hidden;';
     document.body.appendChild(iframe);
 
     iframe.onload = async () => {
       try {
         await loadHtml2Canvas();
+        // Give fonts/images a moment to settle
+        await new Promise(r => setTimeout(r, 800));
         const card = iframe.contentDocument.getElementById('invitation-card') || iframe.contentDocument.body;
         const canvas = await iframe.contentWindow.html2canvas(card, {
           scale: 1.5,
           useCORS: true,
           allowTaint: true,
-          backgroundColor: null,
-          logging: false
+          backgroundColor: '#fdf7f2',
+          logging: false,
+          windowWidth: 760,
+          windowHeight: 1013
         });
-        canvas.toBlob(blob => {
+        canvas.toBlob(b => {
+          URL.revokeObjectURL(blobUrl);
           document.body.removeChild(iframe);
-          resolve(blob);
-        }, 'image/jpeg', 0.88);
-      } catch(e) {
+          resolve(b);
+        }, 'image/jpeg', 0.90);
+      } catch (e) {
+        URL.revokeObjectURL(blobUrl);
         document.body.removeChild(iframe);
         reject(e);
       }
     };
-    iframe.src = cardFile;
+    iframe.onerror = (e) => {
+      URL.revokeObjectURL(blobUrl);
+      document.body.removeChild(iframe);
+      reject(e);
+    };
+    iframe.src = blobUrl;
   });
 }
+
 document.getElementById('share').onclick = async () => {
   const text = shareMessage();
   const btn = document.getElementById('share');
   const origHTML = btn.innerHTML;
 
   if (navigator.share && navigator.canShare) {
-    btn.innerHTML = 'â³ Preparing...';
+    btn.innerHTML = '&#9203; Preparing...';
     btn.disabled = true;
     try {
-      const blob = await renderCardToBlob();
-      const file = new File([blob], 'baby-shower-invite.jpg', { type: 'image/jpeg' });
+      const imgBlob = await renderCardToBlob();
+      const file = new File([imgBlob], 'baby-shower-invite.jpg', { type: 'image/jpeg' });
       if (navigator.canShare({ files: [file], text })) {
         btn.innerHTML = origHTML; btn.disabled = false;
         await navigator.share({ files: [file], title: "Krishna's Baby Shower", text });
@@ -450,6 +468,7 @@ document.getElementById('share').onclick = async () => {
       }
     } catch (e) {
       if (e && e.name === 'AbortError') { btn.innerHTML = origHTML; btn.disabled = false; return; }
+      // fall through to text-only WhatsApp
     }
     btn.innerHTML = origHTML; btn.disabled = false;
   }
